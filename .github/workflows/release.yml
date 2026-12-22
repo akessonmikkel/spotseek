@@ -10,7 +10,7 @@ on:
         default: "0.1.0"
         required: true
       draft_release:
-        description: Create a draft release after both platform checks pass
+        description: Create a draft release after all platform checks pass
         type: boolean
         default: false
 
@@ -27,7 +27,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: meta
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -57,14 +57,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: darwin-arm64, runner: macos-latest }
           - { platform: darwin-x64, runner: macos-15-intel }
           - { platform: linux-x64, runner: ubuntu-22.04 }
           - { platform: win-x64, runner: ubuntu-22.04 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/ffmpeg
           key: ffmpeg-${{ matrix.platform }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
@@ -76,7 +75,7 @@ jobs:
       - name: Build ffmpeg
         if: steps.cache.outputs.cache-hit != 'true'
         run: bash scripts/build-ffmpeg.sh ${{ matrix.platform }} build/ffmpeg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ffmpeg-${{ matrix.platform }}
           path: build/ffmpeg/
@@ -91,11 +90,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS (Apple Silicon)
-            runner: macos-latest
-            platform: darwin-arm64
-            arch: arm64
-            artifact: Spotseek-macOS-arm64
           # Intel Macs (2015 to 2020), built and tested on an Intel runner.
           - name: macOS (Intel)
             runner: macos-15-intel
@@ -114,8 +108,8 @@ jobs:
     env:
       APP_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Install Linux build libraries
@@ -146,7 +140,7 @@ jobs:
       - name: Download verified bundled tools
         run: python scripts/fetch-tools.py build/bin ${{ matrix.platform }}
       - name: Get the ffmpeg built above
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ffmpeg-${{ matrix.platform }}
           path: build/ffmpeg
@@ -249,7 +243,7 @@ jobs:
           "$GITHUB_WORKSPACE/build/artifacts/Spotseek-linux-x64.AppImage" --appimage-extract >/dev/null
           python "$GITHUB_WORKSPACE/scripts/smoke-test.py" squashfs-root/bin squashfs-root/spotseek squashfs-root/spotseek-backend
           APPIMAGE_EXTRACT_AND_RUN=1 "$GITHUB_WORKSPACE/build/artifacts/Spotseek-linux-x64.AppImage" --list-scenes | grep -q downloading
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: build/artifacts/*
@@ -262,9 +256,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Only the app downloads: the ffmpeg-* artifacts are build inputs, not release files.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: Spotseek-*
@@ -275,7 +269,7 @@ jobs:
           cp packaging/install.sh packaging/install.ps1 dist/
           cd dist && sha256sum Spotseek* install.sh install.ps1 > SHA256SUMS.txt
       - name: Create complete draft release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           draft: true
           tag_name: v${{ needs.prepare.outputs.version }}
