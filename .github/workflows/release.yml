@@ -57,7 +57,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: darwin-x64, runner: macos-15-intel }
           - { platform: linux-x64, runner: ubuntu-22.04 }
           - { platform: win-x64, runner: ubuntu-22.04 }
     steps:
