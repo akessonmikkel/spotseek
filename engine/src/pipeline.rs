@@ -706,7 +706,7 @@ async fn soulseek(ctx: &Arc<Ctx>, client: Client, i: usize, t: &Track, picks: &m
                 ctx.store.lock().unwrap().hit(&cand.user, cand.file.size, secs as f64, &rank::norm(rank::main_artist(&t.artist)));
                 ctx.active.lock().unwrap().remove(&i);
                 ctx.emit.emit(Event { peer: cand.user.clone(), source: "soulseek".into(), total: cand.file.size, bitrate: rank::kbps(&cand.file), cand: Some(id), ..Event::track(i, "done") });
-                return Some(finish(ctx, i, t, &path).await);
+                return Some(finish(ctx, i, t, &path, false).await);
             }
             Fetch::Switch(p) => {
                 pending = Some(p);
@@ -904,7 +904,7 @@ async fn fetch(ctx: &Arc<Ctx>, c: &Client, i: usize, cand: &rank::Cand, picks: &
 }
 
 /// Converts the downloaded file into the output folder.
-async fn finish(ctx: &Arc<Ctx>, i: usize, t: &Track, src: &Path) -> End {
+async fn finish(ctx: &Arc<Ctx>, i: usize, t: &Track, src: &Path, online_tags: bool) -> End {
     let _permit = ctx.converts.acquire().await;
     let base = {
         let b = safe_name(&format!("{} - {}", t.artist, t.title));
@@ -913,6 +913,12 @@ async fn finish(ctx: &Arc<Ctx>, i: usize, t: &Track, src: &Path) -> End {
     let tags = Tags { artist: t.artist.clone(), title: t.title.clone(), album: t.album.clone() };
     match convert::to_mp3(&ctx.tools, src, &ctx.o.out_dir, &base, ctx.o.bitrate, &tags).await {
         Ok((dest, kbps)) => {
+            if online_tags {
+                // Missing release data must not fail a finished download.
+                if let Err(e) = crate::enrich::enrich(&dest, &t.artist, &t.title, t.duration).await {
+                    eprintln!("metadata for {} - {}: {e}", t.artist, t.title);
+                }
+            }
             ctx.files.fetch_add(1, Ordering::SeqCst);
             ctx.emit.emit(Event { i: Some(i), path: dest.to_string_lossy().into_owned(), bitrate: kbps, ..Event::new("file") });
             End::Done
@@ -964,7 +970,7 @@ async fn youtube(ctx: &Arc<Ctx>, i: usize, t: &Track) -> End {
             let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             ctx.emit.emit(Event { source: "youtube".into(), peer: "YouTube Music".into(), url: best.url.clone(), total, ..Event::track(i, "done") });
             ctx.note("yt_done", "good", Some(i), "", "", 0, 0, format!("{} - {}: downloaded from YouTube Music", t.artist, t.title));
-            finish(ctx, i, t, &path).await
+            finish(ctx, i, t, &path, true).await
         }
         Err(e) => {
             let code = if yt_blocked(&e.to_string()) { "yt_blocked" } else { "yt_failed" };

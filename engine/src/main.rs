@@ -11,6 +11,7 @@
 //! `spotseek-backend --latest` and `--update`: the newest release, and installing it (`update.rs`).
 
 mod convert;
+mod enrich;
 mod events;
 mod pipeline;
 mod rank;
