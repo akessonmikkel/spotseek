@@ -24,6 +24,8 @@ pub struct Options {
     pub input: String,
     pub out_dir: PathBuf,
     pub bitrate: u32,
+    /// Take AIFF/WAV (then other lossless) before mp3, and keep it lossless.
+    pub lossless: bool,
     pub fallback: bool,
     /// The Soulseek account, or None for YouTube Music only.
     pub account: Option<(String, String)>,
@@ -490,6 +492,7 @@ async fn soulseek(ctx: &Arc<Ctx>, client: Client, i: usize, t: &Track, picks: &m
     let manual = ctx.o.manual;
     ctx.emit.emit(Event::track(i, "searching"));
     let mut ranker = Ranker::new(t.clone(), ctx.o.bitrate);
+    ranker.lossless = ctx.o.lossless;
     ranker.known = ctx.store.lock().unwrap().peers.iter().filter(|(_, p)| p.hits > 0).map(|(u, _)| u.clone()).collect();
     let (tx, mut answers) = mpsc::unbounded_channel();
     let queries = rank::queries(t);
@@ -503,60 +506,43 @@ async fn soulseek(ctx: &Arc<Ctx>, client: Client, i: usize, t: &Track, picks: &m
             _ = ctx.stop.cancelled() => return Some(End::Stopped),
         }
     }
-    // How it was found: "search", "cache", or without a search ("free").
-    let mut how = "search";
+    // How it was found: always a real search. Remembered peers and saved answers only add to
+    // it: on their own they would hide everyone else who has the song.
+    let how = "search";
     take_extra(ctx, i, &mut ranker);
-    if ranker.enough_without_search() {
-        how = "free";
-    } else {
-        // Searches cost (34 every 220 s): wait in line, and give up the place when the song
-        // turns up in a peer's folder meanwhile.
-        ctx.waiting_search.fetch_add(1, Ordering::SeqCst);
-        let gate = tokio::select! {
-            g = ctx.search_gate.lock() => g,
+    // Searches cost (34 every 220 s): wait in line.
+    ctx.waiting_search.fetch_add(1, Ordering::SeqCst);
+    let gate = tokio::select! {
+        g = ctx.search_gate.lock() => g,
+        _ = ctx.stop.cancelled() => { ctx.waiting_search.fetch_sub(1, Ordering::SeqCst); return Some(End::Stopped) }
+    };
+    loop {
+        let wait = slsk::search_wait();
+        if wait.is_zero() {
+            break;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(wait.min(Duration::from_millis(500))) => {}
             _ = ctx.stop.cancelled() => { ctx.waiting_search.fetch_sub(1, Ordering::SeqCst); return Some(End::Stopped) }
-        };
-        loop {
-            take_extra(ctx, i, &mut ranker);
-            if ranker.enough_without_search() {
-                how = "free";
-                break;
-            }
-            let wait = slsk::search_wait();
-            if wait.is_zero() {
-                break;
-            }
-            tokio::select! {
-                _ = tokio::time::sleep(wait.min(Duration::from_millis(500))) => {}
-                _ = ctx.stop.cancelled() => { ctx.waiting_search.fetch_sub(1, Ordering::SeqCst); return Some(End::Stopped) }
-            }
         }
-        if how == "search" {
-            let cached = ctx.store.lock().unwrap().cached(&queries[0]);
-            if let Some(answers) = cached {
-                how = "cache";
-                for r in answers {
-                    ranker.add(&r);
-                }
-            }
-        }
-        let mut sent = Ok(());
-        if how == "search" {
+    }
+    let cached = ctx.store.lock().unwrap().cached(&queries[0]);
+    for r in cached.into_iter().flatten() {
+        ranker.add(&r);
+    }
+    let mut sent = start_search(c, &queries[0], window, ctx.stop.clone(), tx.clone()).await;
+    if sent.is_err() {
+        // The session dropped: wait for the reconnect, then once more.
+        if let Some(n) = ctx.session.ready(&ctx.stop, Duration::from_secs(120)).await {
+            *c = n;
             sent = start_search(c, &queries[0], window, ctx.stop.clone(), tx.clone()).await;
-            if sent.is_err() {
-                // The session dropped: wait for the reconnect, then once more.
-                if let Some(n) = ctx.session.ready(&ctx.stop, Duration::from_secs(120)).await {
-                    *c = n;
-                    sent = start_search(c, &queries[0], window, ctx.stop.clone(), tx.clone()).await;
-                }
-            }
         }
-        drop(gate);
-        ctx.waiting_search.fetch_sub(1, Ordering::SeqCst);
-        if let Err(e) = sent {
-            ctx.emit.emit(Event::log(format!("search failed: {e}")));
-            return None;
-        }
+    }
+    drop(gate);
+    ctx.waiting_search.fetch_sub(1, Ordering::SeqCst);
+    if let Err(e) = sent {
+        ctx.emit.emit(Event::log(format!("search failed: {e}")));
+        return None;
     }
     if ctx.stop.is_cancelled() {
         return Some(End::Stopped);
@@ -572,7 +558,9 @@ async fn soulseek(ctx: &Arc<Ctx>, client: Client, i: usize, t: &Track, picks: &m
     // very good ones, else take what there is. Found without a search: nothing to wait for.
     while searched {
         let el = t0.elapsed();
-        let enough = (el >= Duration::from_millis(2500) && ranker.excellent() >= 3) || (el >= Duration::from_secs(5) && ranker.good() >= 1) || el >= Duration::from_secs(8);
+        // When lossless is wanted and none has come in yet, listen a little longer.
+        let waiting = ctx.o.lossless && !ranker.cands.iter().any(|c| c.fit >= 75 && rank::is_lossless(&c.file.ext));
+        let enough = (!waiting && el >= Duration::from_secs(5) && ranker.excellent() >= 5) || (!waiting && el >= Duration::from_secs(8) && ranker.good() >= 3) || el >= Duration::from_secs(12) || (el >= Duration::from_secs(8) && ranker.good() >= 1);
         if enough && !(ranker.cands.is_empty() && second.is_some()) {
             break;
         }
@@ -610,6 +598,15 @@ async fn soulseek(ctx: &Arc<Ctx>, client: Client, i: usize, t: &Track, picks: &m
         ctx.store.lock().unwrap().cache(&queries[0], &heard);
     }
     drop(heard);
+    // Nothing good yet: try the other ways of writing the search.
+    let mut spare: std::collections::VecDeque<String> = queries.iter().skip(1).cloned().collect();
+    while ranker.good() == 0 {
+        let Some(q) = spare.pop_front() else { break };
+        late_search(ctx, c, &q, window, &mut ranker).await;
+        if ctx.stop.is_cancelled() {
+            return Some(End::Stopped);
+        }
+    }
     if how != "search" {
         let peer = ranker.next().map(|c| c.user.clone()).unwrap_or_default();
         ctx.note("found_free", "good", Some(i), &peer, how, ranker.cands.len(), 0, format!("{} - {}: {} files without a search ({how})", t.artist, t.title, ranker.cands.len()));
@@ -630,6 +627,7 @@ async fn soulseek(ctx: &Arc<Ctx>, client: Client, i: usize, t: &Track, picks: &m
     // 2. Download: the best, then the next ones (or what the user picks).
     let mut pending: Option<Pick> = None;
     let mut tries = 0;
+    let mut tried: std::collections::HashSet<String> = Default::default();
     loop {
         let pick: Option<u32> = if manual {
             // Wait for the user, while more answers come in.
@@ -670,11 +668,21 @@ async fn soulseek(ctx: &Arc<Ctx>, client: Client, i: usize, t: &Track, picks: &m
                     // A peer that already sends us a file queues the next one: take a free
                     // peer instead when its file is nearly as good.
                     let best = open.first().map(|c| c.score).unwrap_or(0.0);
-                    open.iter().find(|c| !busy.contains_key(&c.user) && c.score >= best - 20.0).or(open.first()).copied().or_else(|| ranker.next()).map(|c| c.id)
+                    // Another peer than the ones already tried, when there is one.
+                    let new = |c: &&&rank::Cand| !tried.contains(&c.user);
+                    open.iter().find(|c| new(c) && !busy.contains_key(&c.user) && c.score >= best - 20.0).or_else(|| open.iter().find(new)).or(open.first()).copied().or_else(|| ranker.next()).map(|c| c.id)
                 }
             }
         };
         let Some(id) = pick else {
+            if let Some(q) = spare.pop_front() {
+                ctx.emit.emit(Event::track(i, "searching"));
+                late_search(ctx, c, &q, window, &mut ranker).await;
+                send_cands(ctx, i, &mut ranker, true, true);
+                if ranker.next().is_some() {
+                    continue;
+                }
+            }
             if can_search {
                 // The files found without a search failed: search now, once.
                 can_search = false;
@@ -690,8 +698,9 @@ async fn soulseek(ctx: &Arc<Ctx>, client: Client, i: usize, t: &Track, picks: &m
         };
         let Some(cand) = ranker.get(id).cloned() else { continue };
         tries += 1;
-        if !manual && tries > 6 {
-            ctx.note("gave_up", "warn", Some(i), "", "", 6, 0, format!("{} - {}: 6 files failed, giving up on Soulseek", t.artist, t.title));
+        tried.insert(cand.user.clone());
+        if !manual && (tries > 20 || tried.len() > 12) {
+            ctx.note("gave_up", "warn", Some(i), "", "", tries as usize - 1, 0, format!("{} - {}: many peers failed, giving up on Soulseek", t.artist, t.title));
             ctx.emit.emit(Event::track(i, "failed"));
             return None;
         }
@@ -890,7 +899,7 @@ async fn fetch(ctx: &Arc<Ctx>, c: &Client, i: usize, cand: &rank::Cand, picks: &
                             }
                             // A much faster file came in after this one started.
                             if left > 60.0 {
-                                let better = ranker.cands.iter().filter(|x| !x.failed && x.id != cand.id && x.free && x.fit >= 90).map(|x| x.eta()).min();
+                                let better = ranker.cands.iter().filter(|x| !x.failed && x.id != cand.id && x.free && x.fit >= 90 && (!ctx.o.lossless || !rank::is_lossless(&cand.file.ext) || rank::is_lossless(&x.file.ext))).map(|x| x.eta()).min();
                                 if better.is_some_and(|eta| (eta as f64) * 3.0 < left) {
                                     return fail(&cancel, "faster", "a much faster file came in");
                                 }
@@ -911,7 +920,7 @@ async fn finish(ctx: &Arc<Ctx>, i: usize, t: &Track, src: &Path, online_tags: bo
         if b.is_empty() { "track".to_string() } else { b }
     };
     let tags = Tags { artist: t.artist.clone(), title: t.title.clone(), album: t.album.clone() };
-    match convert::to_mp3(&ctx.tools, src, &ctx.o.out_dir, &base, ctx.o.bitrate, &tags).await {
+    match convert::to_mp3(&ctx.tools, src, &ctx.o.out_dir, &base, ctx.o.bitrate, ctx.o.lossless, &tags).await {
         Ok((dest, kbps)) => {
             if online_tags {
                 // Missing release data must not fail a finished download.

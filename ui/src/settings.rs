@@ -11,6 +11,8 @@ pub struct Settings {
     pub dir: String,
     pub bitrate: String,
     pub fallback: bool,
+    /// AIFF and WAV before mp3.
+    pub lossless: bool,
     /// The Soulseek user name (the password is in the system's secure store).
     pub user: String,
     /// "auto" (the system language), "en" or "es".
@@ -33,6 +35,7 @@ impl Default for Settings {
             dir: home().join("Downloads").join("Spotseek").to_string_lossy().into_owned(),
             bitrate: "320".into(),
             fallback: true,
+            lossless: false,
             user: String::new(),
             lang: "auto".into(),
             manual: false,

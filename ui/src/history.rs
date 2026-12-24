@@ -146,7 +146,7 @@ impl Library {
         let Ok(rd) = std::fs::read_dir(dir) else { return lib };
         for e in rd.flatten() {
             let p = e.path();
-            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mp3")) {
+            if !p.extension().and_then(|x| x.to_str()).is_some_and(|x| ["mp3", "aif", "aiff", "wav", "flac"].contains(&x.to_lowercase().as_str())) {
                 continue;
             }
             let ps = p.to_string_lossy().into_owned();

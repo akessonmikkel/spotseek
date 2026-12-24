@@ -69,8 +69,8 @@ DECODERS=(
   mjpeg png bmp
 )
 DEMUXERS=(mp3 flac wav aiff ape wv mov ogg matroska asf aac mpegts)
-MUXERS=(mp3 mp4 ipod mov null)
-ENCODERS=(libmp3lame)
+MUXERS=(mp3 mp4 ipod mov aiff null)
+ENCODERS=(libmp3lame pcm_s24be)
 PARSERS=(mpegaudio flac aac opus vorbis mjpeg png bmp)
 BSFS=(aac_adtstoasc null)
 FILTERS=(abuffer abuffersink aformat anull aresample)

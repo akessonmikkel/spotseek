@@ -55,6 +55,16 @@ pub fn main_artist(s: &str) -> &str {
     a.trim()
 }
 
+/// Who remixed it, for titles like "Gush - Byron Yeates Remix" or "Gush (Byron Yeates Remix)".
+pub fn remixer(title: &str) -> Option<String> {
+    let n = title.find(" - ").into_iter().chain(title.find(" (")).chain(title.find(" [")).min()?;
+    let words = norm(&title[n..]);
+    let words: Vec<&str> = words.split(' ').collect();
+    let end = words.iter().position(|w| matches!(*w, "remix" | "rework"))?;
+    let who: Vec<&str> = words[..end].iter().copied().filter(|w| !matches!(*w, "extended" | "original" | "radio" | "club" | "the")).collect();
+    (!who.is_empty()).then(|| who.join(" "))
+}
+
 /// The search words: the main artist and the base title. Soulseek finds files whose path has
 /// every word, so fewer, surer words find more.
 pub fn queries(t: &Track) -> Vec<String> {
@@ -64,8 +74,27 @@ pub fn queries(t: &Track) -> Vec<String> {
     // Without the artist: for files named only by title, in folders named another way.
     let distinctive = title.split(' ').count() >= 2 || title.len() >= 7;
     if distinctive && !artist.is_empty() {
-        q.push(title);
+        q.push(title.clone());
     }
+    // Files often leave the apostrophe out ("dont"), or name another of the artists.
+    let joined = |s: &str| norm(&s.replace(['\'', '’'], ""));
+    q.push(format!("{} {}", joined(main_artist(&t.artist)), joined(base_title(&t.title))).trim().to_string());
+    for other in t.artist.split(',').skip(1).take(2) {
+        q.push(format!("{} {title}", norm(other)).trim().to_string());
+    }
+    let mut seen = std::collections::HashSet::new();
+    // A remix: the remixer and the title is what people type, so it goes first.
+    if let Some(who) = remixer(&t.title) {
+        q.insert(0, format!("{who} {title}"));
+    }
+    // Single letters ("Sleep D") can lose results: leave them out of the search words.
+    for s in &mut q {
+        let long: Vec<&str> = s.split(' ').filter(|w| w.chars().count() > 1).collect();
+        if !long.is_empty() {
+            *s = long.join(" ");
+        }
+    }
+    q.retain(|s| seen.insert(s.clone()));
     q.retain(|s| !s.is_empty());
     q.dedup();
     q
@@ -113,7 +142,7 @@ pub fn fit(t: &Track, f: &SharedFile) -> u32 {
 
     // The title, in the file name.
     let words: Vec<&str> = title.split(' ').filter(|w| !w.is_empty()).collect();
-    let mut cap = 100.0;
+    let mut cap: f32 = 100.0;
     if !words.is_empty() {
         if has_words(&name, &title) {
             s += 45.0;
@@ -158,6 +187,10 @@ pub fn fit(t: &Track, f: &SharedFile) -> u32 {
             s -= 35.0;
             break;
         }
+    }
+    // The original is not the remix, however well the rest fits.
+    if remixer(&t.title).is_some_and(|who| !who.split(' ').all(|w| has_words(&path, w) && has_words(&name, w))) {
+        cap = cap.min(40.0);
     }
     s.clamp(0.0, cap) as u32
 }
@@ -260,11 +293,23 @@ pub fn score(fit: u32, f: &SharedFile, free: bool, speed: u32, queue: u32, targe
     s
 }
 
+/// Extra score when lossless is wanted: AIFF and WAV first, then the rest. Only for files that
+/// are clearly the song, so the format never picks another song.
+pub fn lossless_bonus(wanted: bool, fit: u32, ext: &str) -> f32 {
+    match ext {
+        _ if !wanted || fit < 75 => 0.0,
+        "wav" | "aif" | "aiff" => 80.0,
+        e if is_lossless(e) => 60.0,
+        _ => 0.0,
+    }
+}
+
 /// The files of the answers that may be the track, best first, without repeats. `next_id`
 /// gives each new file an id; `known` keeps the ids of files seen before.
 pub struct Ranker {
     pub track: Track,
     pub target: u32,
+    pub lossless: bool,
     pub cands: Vec<Cand>,
     next_id: u32,
     /// What the app window was last sent, and when (see `to_send`).
@@ -277,7 +322,7 @@ pub struct Ranker {
 
 impl Ranker {
     pub fn new(track: Track, target: u32) -> Ranker {
-        Ranker { track, target, cands: Vec::new(), next_id: 0, sent: Vec::new(), sent_at: None, sent_settled: false, known: Default::default() }
+        Ranker { track, target, lossless: false, cands: Vec::new(), next_id: 0, sent: Vec::new(), sent_at: None, sent_settled: false, known: Default::default() }
     }
 
     /// Adds a peer's answer. True when a new file fits.
@@ -295,7 +340,7 @@ impl Ranker {
                 continue;
             }
             let known = self.known.contains(&r.user);
-            let score = score(fit, f, r.free_slot, r.avg_speed, r.queue_len, self.target) + if known { 8.0 } else { 0.0 };
+            let score = score(fit, f, r.free_slot, r.avg_speed, r.queue_len, self.target) + if known { 8.0 } else { 0.0 } + lossless_bonus(self.lossless, fit, &f.ext);
             self.cands.push(Cand { id: self.next_id, user: r.user.clone(), file: f.clone(), free: r.free_slot, speed: r.avg_speed, queue: r.queue_len, fit, score, failed: false, known });
             self.next_id += 1;
             added = true;
@@ -324,11 +369,6 @@ impl Ranker {
     /// Good candidates: likely the song, from a peer with a free slot.
     pub fn good(&self) -> usize {
         self.cands.iter().filter(|c| !c.failed && c.free && c.fit >= 75).count()
-    }
-
-    /// Found without a search is enough when one file surely is the song and its sound is good.
-    pub fn enough_without_search(&self) -> bool {
-        self.cands.iter().any(|c| !c.failed && c.fit >= 85 && quality(&c.file, self.target) >= 0.75)
     }
 
     /// Very good candidates: surely the song, a free peer, the full sound, and a short download.
@@ -440,9 +480,34 @@ mod tests {
     }
 
     #[test]
+    fn lossless_goes_first_only_when_wanted_and_only_for_the_right_song() {
+        assert_eq!(lossless_bonus(false, 100, "wav"), 0.0);
+        assert_eq!(lossless_bonus(true, 60, "wav"), 0.0);
+        assert!(lossless_bonus(true, 90, "aiff") > lossless_bonus(true, 90, "flac"));
+        assert!(lossless_bonus(true, 90, "flac") > lossless_bonus(true, 90, "mp3"));
+    }
+
+    #[test]
+    fn a_remix_is_searched_by_remixer_and_the_original_is_refused() {
+        let t = track("Roza Terenzi, Byron Yeates", "Gush - Byron Yeates Remix", 358);
+        assert_eq!(queries(&t)[0], "byron yeates gush");
+        let original = file(r"Byron Yeates, Roza Terenzi & D. Tiffany - Splitstep\01 - Gush.flac", 36_000_000, None, Some(349));
+        let remix = file(r"x\02-roza_terenzi_-_gush_(byron_yeates_remix)-tr.mp3", 14_000_000, Some(320), Some(357));
+        assert!(fit(&t, &original) < 50);
+        assert!(fit(&t, &remix) >= 90);
+    }
+
+    #[test]
+    fn single_letters_are_left_out_of_the_first_search() {
+        let t = track("Sleep D", "Post Pump", 352);
+        assert_eq!(queries(&t)[0], "sleep post pump");
+        assert!(fit(&t, &file(r"Sleep D\02 - Post Pump.flac", 35_000_000, None, Some(351))) >= 90);
+    }
+
+    #[test]
     fn queries_use_the_main_artist_and_the_base_title() {
         let t = track("Calvin Harris, Rihanna", "This Is What You Came For (feat. Rihanna)", 222);
-        assert_eq!(queries(&t), ["calvin harris this is what you came for", "this is what you came for"]);
+        assert_eq!(queries(&t), ["calvin harris this is what you came for", "this is what you came for", "rihanna this is what you came for"]);
         let t = track("Enya", "Orinoco Flow - Remastered", 266);
         assert_eq!(queries(&t), ["enya orinoco flow", "orinoco flow"]);
         assert_eq!(queries(&track("ABBA", "SOS", 200)), ["abba sos"]);

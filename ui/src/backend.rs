@@ -101,6 +101,7 @@ pub struct Request {
     pub dir: String,
     pub bitrate: String,
     pub fallback: bool,
+    pub lossless: bool,
     pub user: String,
     pub pass: String,
     /// Wait after the collection event for [`Run::answer`]: which tracks to download.
@@ -145,6 +146,9 @@ impl Run {
         let bin = binary();
         let mut cmd = Command::new(&bin);
         cmd.arg("--cli").arg(&req.url).arg("-o").arg(&req.dir).arg("--bitrate").arg(&req.bitrate).arg("--events");
+        if req.lossless {
+            cmd.arg("--lossless");
+        }
         if !req.fallback {
             cmd.arg("--no-fallback");
         }

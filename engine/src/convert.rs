@@ -108,9 +108,13 @@ pub fn safe_name(s: &str) -> String {
 /// `dir/base.mp3`, or `dir/base (1).mp3`, … when it is taken. Creates an empty file there, so
 /// two conversions at once never pick the same name.
 pub fn unique_dest(dir: &Path, base: &str) -> PathBuf {
+    unique_dest_ext(dir, base, "mp3")
+}
+
+fn unique_dest_ext(dir: &Path, base: &str, ext: &str) -> PathBuf {
     let mut i = 0;
     loop {
-        let name = if i == 0 { format!("{base}.mp3") } else { format!("{base} ({i}).mp3") };
+        let name = if i == 0 { format!("{base}.{ext}") } else { format!("{base} ({i}).{ext}") };
         let p = dir.join(name);
         if std::fs::OpenOptions::new().write(true).create_new(true).open(&p).is_ok() {
             return p;
@@ -133,9 +137,66 @@ pub struct Tools {
 
 /// Converts `src` into a new mp3 in `dir` named `base`, at most `target` kbps. Returns the mp3
 /// and the bitrate it has.
-pub async fn to_mp3(tools: &Tools, src: &Path, dir: &Path, base: &str, target: u32, tags: &Tags) -> Result<(PathBuf, u32)> {
+/// WAV, AIFF and FLAC are copied as they are; other lossless files become AIFF (24 bit, so
+/// nothing is lost). WAV and AIFF get the names in an ID3 chunk; FLAC keeps its own tags.
+async fn keep_lossless(tools: &Tools, src: &Path, dir: &Path, base: &str, tags: &Tags) -> Result<PathBuf> {
+    let from = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = match from.as_str() {
+        "wav" => "wav",
+        "flac" => "flac",
+        _ => "aiff",
+    };
+    let dest = unique_dest_ext(dir, base, ext);
+    let result: Result<()> = async {
+        if matches!(from.as_str(), "wav" | "aif" | "aiff" | "flac") {
+            tokio::fs::copy(src, &dest).await?;
+        } else {
+            let mut c = command(&tools.ffmpeg);
+            c.args(["-y", "-loglevel", "error", "-i"]).arg(src).args(["-map", "0:a:0", "-c:a", "pcm_s24be", "-f", "aiff"]).arg(&dest);
+            let out = tokio::time::timeout(Duration::from_secs(600), c.stdout(Stdio::null()).stderr(Stdio::piped()).output()).await??;
+            if !out.status.success() {
+                return Err(anyhow!("ffmpeg: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            }
+        }
+        // An ID3 chunk does not belong in a FLAC file.
+        if from == "flac" {
+            return Ok(());
+        }
+        let (d, t) = (dest.clone(), tags.clone());
+        // A file that takes no tags is still the song.
+        let _ = tokio::task::spawn_blocking(move || {
+            use id3::TagLike;
+            let mut tag = id3::Tag::read_from_path(&d).unwrap_or_default();
+            tag.set_artist(&t.artist);
+            tag.set_title(&t.title);
+            if !t.album.is_empty() {
+                tag.set_album(&t.album);
+            }
+            tag.write_to_path(&d, id3::Version::Id3v23)
+        })
+        .await;
+        Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => Ok(dest),
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&dest).await;
+            Err(e)
+        }
+    }
+}
+
+pub async fn to_mp3(tools: &Tools, src: &Path, dir: &Path, base: &str, target: u32, lossless: bool, tags: &Tags) -> Result<(PathBuf, u32)> {
     tokio::fs::create_dir_all(dir).await?;
     let p = probe(&tools.ffmpeg, src).await?;
+    if lossless && p.lossless {
+        match keep_lossless(tools, src, dir, base, tags).await {
+            Ok(dest) => return Ok((dest, p.kbps)),
+            // An mp3 is better than nothing.
+            Err(e) => eprintln!("keeping {base} lossless failed: {e}"),
+        }
+    }
     let dest = unique_dest(dir, base);
     let result = async {
         match plan(&p, target) {
@@ -282,14 +343,17 @@ mod tests {
         let mp3 = mk("b.mp3", &["-c:a", "libmp3lame", "-b:a", "128k"]);
         let out = dir.join("out");
         let tags = Tags { artist: "Art".into(), title: "Song".into(), album: "Alb".into() };
-        let (f, k) = to_mp3(&tools, &flac, &out, "Art - Song", 320, &tags).await.unwrap();
+        let (f, k) = to_mp3(&tools, &flac, &out, "Art - Song", 320, false, &tags).await.unwrap();
+        let (kept, _) = to_mp3(&tools, &flac, &out, "Art - Song", 320, true, &tags).await.unwrap();
+        assert_eq!(kept.extension().unwrap(), "flac");
+        assert_eq!(std::fs::read(&kept).unwrap(), std::fs::read(&flac).unwrap());
         assert_eq!(k, 320);
         let got = probe(&ff, &f).await.unwrap();
         assert_eq!((got.codec.as_str(), got.lossless), ("mp3", false));
         assert!((300..=330).contains(&got.kbps), "{got:?}");
         let got = probe(&ff, &flac).await.unwrap();
         assert_eq!((got.codec.as_str(), got.lossless), ("flac", true));
-        let (m, k) = to_mp3(&tools, &mp3, &out, "Art - Song", 320, &tags).await.unwrap();
+        let (m, k) = to_mp3(&tools, &mp3, &out, "Art - Song", 320, false, &tags).await.unwrap();
         assert!(k <= 130, "copied, not raised: {k}");
         assert_eq!(m.file_name().unwrap(), "Art - Song (1).mp3");
         use id3::TagLike;
