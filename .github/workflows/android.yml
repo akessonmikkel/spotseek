@@ -1,0 +1,36 @@
+name: Android
+
+on:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build the engine
+        run: |
+          tools="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$tools/aarch64-linux-android29-clang"
+          export AR_aarch64_linux_android="$tools/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo build --release --locked --target aarch64-linux-android --manifest-path engine/Cargo.toml
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp engine/target/aarch64-linux-android/release/spotseek-backend android/app/src/main/jniLibs/arm64-v8a/libspotseek.so
+      - name: Build the app
+        run: gradle -p android :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spotseek-android
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
