@@ -87,7 +87,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_paste(|s: &mut State, pasted: &str, _: &mut Tx| s.paste(pasted))
         .child(grid(size))
         .child(body);
-    if s.settings_open {
+    if s.chat.open {
+        root = root.child(chat_panel(s));
+    } else if s.settings_open {
         root = root.child(settings_panel(s));
     } else if s.login_open {
         root = root.child(login_window(s));
@@ -152,6 +154,7 @@ fn idle(s: &State, size: [f32; 2]) -> El {
             .cursor(Cursor::Pointer).on_press(|s: &mut State| s.settings_open = true))
         .child(row().gap(28.0).center_y()
             .child(pick_toggle(s))
+            .child(link_text("open-chat", "CHAT").on_press(|s: &mut State| s.open_chat()))
             .child(link_text("open-history", l.t("HISTORY", "HISTORIAL")).on_press(|s: &mut State| {
                 s.show_history = true;
                 s.open = None;
@@ -1042,6 +1045,13 @@ fn detail_panel(s: &State, key: &str, d: &Detail, width: f32) -> El {
             }));
     }
 
+    // Where the song can be bought in full quality.
+    let shop = bandcamp_search(&d.artist, &d.title);
+    links = links.child(text(l.t("FIND ON BANDCAMP ↗", "BUSCAR EN BANDCAMP ↗")).key("bandcamp").font(mono(12.0, 600.0)).color(paper()).cursor(Cursor::Pointer).role("link")
+        .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+            let _ = tx.open_url(&shop);
+        }));
+
     let player_el = if d.path.is_empty() {
         text(if d.moved {
             l.t("THE FILE IS NOT IN THE FOLDER ANY MORE.", "EL ARCHIVO YA NO ESTÁ EN LA CARPETA.")
@@ -1369,6 +1379,60 @@ fn history_list(s: &State, except: &str, width: f32) -> El {
 pub fn open_folder(path: &str) {
     let cmd = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
     let _ = std::process::Command::new(cmd).arg(path).spawn();
+}
+
+/// Bandcamp's track search for the first artist and the title.
+fn bandcamp_search(artist: &str, title: &str) -> String {
+    let words = format!("{} {title}", artist.split(',').next().unwrap_or(""));
+    let q: String = words.trim().bytes().map(|b| match b {
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' => (b as char).to_string(),
+        b' ' => "+".into(),
+        _ => format!("%{b:02X}"),
+    }).collect();
+    format!("https://bandcamp.com/search?item_type=t&q={q}")
+}
+
+// ------------------------------------------------------------------ chat
+
+fn chat_panel(s: &State) -> El {
+    let l = s.lang;
+    let chat = &s.chat;
+    let boxed = |e: El| row().w_full().h(42.0).px(12.0).center_y().border(2.0, ink()).fill(Color::WHITE).child(e);
+    let field = |key: &str, edit: &rune::TextEdit| {
+        text_input(edit, mono(15.0, 500.0)).key(key).single_line().w_full().color(ink()).caret(ink(), red().alpha(0.25))
+            .on_submit(|s: &mut State, _: &mut Tx| s.chat.send())
+    };
+    let status = if !chat.status.is_empty() {
+        chat.status.clone()
+    } else if chat.ready {
+        l.t("CONNECTED. A DOWNLOAD CLOSES THE CHAT.", "CONECTADO. UNA DESCARGA CIERRA EL CHAT.").into()
+    } else {
+        l.t("CONNECTING…", "CONECTANDO…").into()
+    };
+    let mut list = col().key("chat-lines").w_full().gap(8.0);
+    for (n, line) in chat.lines.iter().enumerate() {
+        let who = if line.mine { format!("{} → {}", l.t("YOU", "VOS"), line.who) } else { line.who.clone() };
+        let name = line.who.clone();
+        list = list.child(col().key(format!("chat-{n}")).w_full().gap(2.0)
+            .cursor(Cursor::Pointer).on_press(move |s: &mut State| s.chat.to.replace_text(name.clone()))
+            .child(text(who).font(mono(11.0, 600.0)).color(if line.mine { muted() } else { red() }))
+            .child(text(line.text.clone()).font(mono(13.0, 500.0)).color(ink()).wrap()));
+    }
+    let panel = col().key("chat").w(600.0).h(560.0).padding(28.0).gap(12.0).fill(paper()).border(3.0, ink())
+        .shadow(18.0, 0.0, ink())
+        .on_press(|_: &mut State| {})
+        .child(text("CHAT").font(display(40.0)).color(ink()))
+        .child(text(status).key("chat-status").font(mono(11.0, 600.0)).color(muted()).wrap())
+        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(list))
+        .child(boxed(field("chat-to", &chat.to).placeholder(l.t("user name", "usuario"), muted()).on_edit(|s: &mut State| &mut s.chat.to)))
+        .child(boxed(field("chat-text", &chat.text).placeholder(l.t("message", "mensaje"), muted()).on_edit(|s: &mut State| &mut s.chat.text)))
+        .child(row().w_full().justify_between().center_y()
+            .child(link_text("chat-close", l.t("CLOSE", "CERRAR")).on_press(|s: &mut State| s.chat.close()))
+            .child(button("chat-send", l.t("SEND", "ENVIAR"), true).on_press(|s: &mut State| s.chat.send())));
+    col().key("chat-layer").absolute(0.0, 0.0).w_full().h_full().center()
+        .child(el().key("chat-scrim").absolute(0.0, 0.0).w_full().h_full().fill(ink().alpha(0.35)))
+        .child(panel)
+        .transition(Transition::opacity())
 }
 
 // ------------------------------------------------------------------ settings

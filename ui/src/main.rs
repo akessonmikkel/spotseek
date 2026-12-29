@@ -9,6 +9,7 @@
 
 mod account;
 mod backend;
+mod chat;
 mod gfx;
 mod history;
 mod i18n;
@@ -56,6 +57,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     match &ev.key {
+        Key::Escape if s.chat.open => s.chat.close(),
+        Key::Enter if s.chat.open => s.chat.send(),
         Key::Escape if s.settings_open => s.close_settings(),
         Key::Escape if s.login_open => s.login_open = false,
         Key::Enter if s.settings_open => s.close_settings(),

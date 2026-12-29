@@ -189,6 +189,12 @@ async fn keep_lossless(tools: &Tools, src: &Path, dir: &Path, base: &str, tags: 
 
 pub async fn to_mp3(tools: &Tools, src: &Path, dir: &Path, base: &str, target: u32, lossless: bool, tags: &Tags) -> Result<(PathBuf, u32)> {
     tokio::fs::create_dir_all(dir).await?;
+    if tools.ffmpeg.is_empty() {
+        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("mp3").to_lowercase();
+        let dest = unique_dest_ext(dir, base, &ext);
+        tokio::fs::copy(src, &dest).await?;
+        return Ok((dest, 0));
+    }
     let p = probe(&tools.ffmpeg, src).await?;
     if lossless && p.lossless {
         match keep_lossless(tools, src, dir, base, tags).await {
@@ -359,5 +365,18 @@ mod tests {
         use id3::TagLike;
         assert_eq!(id3::Tag::read_from_path(&m).unwrap().title(), Some("Song"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn without_ffmpeg_the_file_is_kept_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("spotseek-noffmpeg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in.FLAC");
+        std::fs::write(&src, b"abc").unwrap();
+        let tools = Tools { ffmpeg: String::new() };
+        let (dest, _) = to_mp3(&tools, &src, &dir.join("out"), "A - B", 320, false, &Tags::default()).await.unwrap();
+        assert_eq!(dest.file_name().unwrap(), "A - B.flac");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"abc");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

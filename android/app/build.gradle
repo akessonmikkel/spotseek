@@ -1,0 +1,16 @@
+plugins { id "com.android.application" version "8.5.2" }
+
+android {
+    namespace "dk.spotseek"
+    compileSdk 34
+    defaultConfig {
+        applicationId "dk.spotseek"
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName "0.1"
+    }
+    compileOptions { encoding "UTF-8" }
+    // The engine is a program named lib*.so: it has to be unpacked at install to be started.
+    packaging { jniLibs { useLegacyPackaging true } }
+}

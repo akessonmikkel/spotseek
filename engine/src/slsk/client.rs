@@ -86,6 +86,7 @@ pub struct Inner {
     listen_port: u16,
     online: AtomicBool,
     server_tx: mpsc::UnboundedSender<Vec<u8>>,
+    chat: (mpsc::UnboundedSender<super::ChatMessage>, Mutex<Option<mpsc::UnboundedReceiver<super::ChatMessage>>>),
     next_token: AtomicU32,
     next_id: AtomicU64,
     /// Why the server connection ended (empty while it is up).
@@ -245,6 +246,10 @@ impl Inner {
             listen_port,
             online: AtomicBool::new(true),
             server_tx,
+            chat: {
+                let (tx, rx) = mpsc::unbounded_channel();
+                (tx, Mutex::new(Some(rx)))
+            },
             next_token: AtomicU32::new(random_u32() & 0x3fff_ffff),
             next_id: AtomicU64::new(1),
             reason: Mutex::default(),
@@ -269,6 +274,19 @@ impl Inner {
         tokio::spawn(inner.clone().server_reader(rd));
         tokio::spawn(inner.clone().accept_loop(listener));
         Ok(inner)
+    }
+
+    /// The incoming private messages (one reader).
+    pub fn messages(&self) -> Option<mpsc::UnboundedReceiver<super::ChatMessage>> {
+        lock(&self.chat.1).take()
+    }
+
+    pub fn send_message(&self, user: &str, text: &str) {
+        self.send_server(proto::message_user(user, text));
+    }
+
+    pub fn ack_message(&self, id: u32) {
+        self.send_server(proto::message_acked(id));
     }
 
     pub fn shutdown_token(&self) -> CancellationToken {
@@ -355,6 +373,12 @@ impl Inner {
                 proto::server::RELOGGED => {
                     self.set_reason("relogged");
                     break;
+                }
+                proto::server::MESSAGE_USER => {
+                    // Kept until someone reads it; only then does the server hear of it.
+                    if let Some(m) = proto::parse_private_message(&body) {
+                        let _ = self.chat.0.send(m);
+                    }
                 }
                 proto::server::GET_PEER_ADDRESS => {
                     if let Ok(a) = proto::parse_peer_address(&body) {

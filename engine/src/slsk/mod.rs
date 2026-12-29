@@ -98,6 +98,18 @@ impl Client {
     }
 
     /// True while the server connection is up.
+    pub fn messages(&self) -> Option<mpsc::UnboundedReceiver<ChatMessage>> {
+        self.inner.messages()
+    }
+
+    pub fn send_message(&self, user: &str, text: &str) {
+        self.inner.send_message(user, text)
+    }
+
+    pub fn ack_message(&self, id: u32) {
+        self.inner.ack_message(id)
+    }
+
     pub fn online(&self) -> bool {
         self.inner.online()
     }

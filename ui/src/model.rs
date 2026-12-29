@@ -238,6 +238,7 @@ pub struct State {
     speed_t: f64,
     pub settings: Settings,
     pub settings_open: bool,
+    pub chat: crate::chat::Chat,
     pub dir_edit: TextEdit,
     /// The Soulseek account the runs use.
     pub account: Account,
@@ -348,6 +349,7 @@ impl State {
             lang: Lang::from_setting(&settings.lang),
             settings,
             settings_open: false,
+            chat: Default::default(),
             run: None,
             run_id: 0,
             next_only: None,
@@ -389,6 +391,25 @@ impl State {
             self.link.replace_text(text.trim());
             self.notice.clear();
         }
+    }
+
+    pub fn open_chat(&mut self) {
+        let Some(h) = self.handle.clone() else { return };
+        if self.account == Account::None {
+            self.login_open = true;
+            return;
+        }
+        let (user, pass) = match &self.account {
+            Account::App(u, p) => (u.clone(), p.clone()),
+            _ => (String::new(), String::new()),
+        };
+        self.chat.connect(&user, &pass, move |session, v| {
+            h.update(move |s, _| {
+                if s.chat.session == session {
+                    s.chat.event(&v);
+                }
+            })
+        });
     }
 
     pub fn close_settings(&mut self) {
@@ -443,6 +464,8 @@ impl State {
 
     /// Starts a backend run for the current link.
     fn launch(&mut self) {
+        // One connection per account: the download takes it.
+        self.chat.close();
         self.run_id += 1;
         self.countdown = None;
         let Some(handle) = self.handle.clone() else { return };

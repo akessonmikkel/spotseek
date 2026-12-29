@@ -19,6 +19,8 @@ pub mod server {
     pub const LOGIN: u32 = 1;
     pub const SET_WAIT_PORT: u32 = 2;
     pub const GET_PEER_ADDRESS: u32 = 3;
+    pub const MESSAGE_USER: u32 = 22;
+    pub const MESSAGE_ACKED: u32 = 23;
     pub const CONNECT_TO_PEER: u32 = 18;
     pub const FILE_SEARCH: u32 = 26;
     pub const SET_STATUS: u32 = 28;
@@ -234,6 +236,27 @@ pub fn login(user: &str, pass: &str) -> Vec<u8> {
 
 pub fn set_wait_port(port: u16) -> Vec<u8> {
     Writer::default().u32(port as u32).frame(server::SET_WAIT_PORT)
+}
+
+pub fn message_user(user: &str, text: &str) -> Vec<u8> {
+    Writer::default().str(user).str(text).frame(server::MESSAGE_USER)
+}
+
+pub fn message_acked(id: u32) -> Vec<u8> {
+    Writer::default().u32(id).frame(server::MESSAGE_ACKED)
+}
+
+/// A private message: its number, when it was sent, who sent it and what it says.
+pub fn parse_private_message(body: &[u8]) -> Option<super::ChatMessage> {
+    let u32_at = |i: usize| Some(u32::from_le_bytes(body.get(i..i + 4)?.try_into().ok()?));
+    let str_at = |i: usize| {
+        let n = u32_at(i)? as usize;
+        Some((decode_str(body.get(i + 4..(i + 4).checked_add(n)?)?), i + 4 + n))
+    };
+    let (id, time) = (u32_at(0)?, u32_at(4)?);
+    let (from, next) = str_at(8)?;
+    let (text, _) = str_at(next)?;
+    Some(super::ChatMessage { id, time, from, text })
 }
 
 pub fn set_status_online() -> Vec<u8> {
@@ -603,6 +626,14 @@ mod tests {
         let (code, body) = rt.block_on(read_init_frame(&mut &f[..])).unwrap();
         assert_eq!(parse_init(code, &body).unwrap(), Init::PierceFirewall(0xdeadbeef));
         assert!(parse_init(7, &body).is_err());
+    }
+
+    #[test]
+    fn private_messages() {
+        let f = Writer::default().u32(7).u32(99).str("anna").str("hi there").bool(true).frame(server::MESSAGE_USER);
+        let m = parse_private_message(&f[8..]).unwrap();
+        assert_eq!((m.id, m.time, m.from.as_str(), m.text.as_str()), (7, 99, "anna", "hi there"));
+        assert!(parse_private_message(&f[8..14]).is_none());
     }
 
     #[test]

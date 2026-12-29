@@ -89,3 +89,12 @@ pub struct LoginAnswer {
     pub reason: String,
     pub detail: String,
 }
+
+/// A private message from another user.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatMessage {
+    pub id: u32,
+    pub time: u32,
+    pub from: String,
+    pub text: String,
+}

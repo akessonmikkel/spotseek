@@ -18,9 +18,9 @@ mod imp {
         max: u64,
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     const RLIMIT_NOFILE: i32 = 7;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     const RLIMIT_NOFILE: i32 = 8;
 
     unsafe extern "C" {

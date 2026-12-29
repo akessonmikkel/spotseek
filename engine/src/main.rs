@@ -63,6 +63,7 @@ struct Args {
     limit: usize,
     parallel: usize,
     check_login: bool,
+    chat: bool,
     help: bool,
     state_dir: String,
 }
@@ -92,6 +93,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "limit" => a.limit = value("--limit")?.parse().map_err(|_| "bad --limit")?,
             "parallel" => a.parallel = value("--parallel")?.parse().map_err(|_| "bad --parallel")?,
             "check-login" => a.check_login = true,
+            "chat" => a.chat = true,
             "state-dir" => a.state_dir = value("--state-dir")?,
             "h" | "help" => a.help = true,
             // Old flags of the Go backend that mean nothing here.
@@ -267,11 +269,70 @@ fn main() {
         println!("{v}");
         return;
     }
+    if args.chat {
+        std::process::exit(rt.block_on(chat(args)));
+    }
     if args.url.is_empty() || args.out.is_empty() {
         eprintln!("usage: spotseek-backend --cli <spotify-url> -o <dir>");
         std::process::exit(2);
     }
     std::process::exit(rt.block_on(run(args)));
+}
+
+/// Private messages for the app window: one JSON line per event on stdout, and
+/// `{"to":..,"text":..}` lines on stdin after the password line. Ends when stdin closes.
+async fn chat(args: Args) -> i32 {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let say = |v: serde_json::Value| println!("{v}");
+    let pass = if args.pass_stdin { rx.recv().await.unwrap_or_default().trim_end_matches('\r').to_string() } else { String::new() };
+    let account = if pass.is_empty() { conf_account() } else { Some((args.user.clone(), pass)) };
+    let Some((user, pass)) = account else {
+        say(serde_json::json!({ "ev": "error", "text": "no Soulseek account" }));
+        return 1;
+    };
+    let server = std::env::var("SPOTSEEK_SLSK_SERVER").unwrap_or_else(|_| slsk::SERVER.to_string());
+    let client = match slsk::Client::connect(&server, &user, &pass).await {
+        Ok(c) => c,
+        Err(e) => {
+            say(serde_json::json!({ "ev": "error", "text": e.to_string() }));
+            return 1;
+        }
+    };
+    let Some(mut messages) = client.messages() else { return 1 };
+    say(serde_json::json!({ "ev": "ready" }));
+    let mut alive = tokio::time::interval(std::time::Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            m = messages.recv() => {
+                let Some(m) = m else { break };
+                say(serde_json::json!({ "ev": "msg", "from": m.from, "text": m.text, "time": m.time }));
+                client.ack_message(m.id);
+            }
+            line = rx.recv() => {
+                let Some(line) = line else { return 0 };
+                let v: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+                let (to, text) = (v["to"].as_str().unwrap_or("").trim(), v["text"].as_str().unwrap_or("").trim());
+                if !to.is_empty() && !text.is_empty() && client.online() {
+                    client.send_message(to, text);
+                    say(serde_json::json!({ "ev": "sent", "to": to, "text": text }));
+                }
+            }
+            _ = alive.tick() => {
+                if !client.online() {
+                    break;
+                }
+            }
+        }
+    }
+    say(serde_json::json!({ "ev": "error", "text": client.offline_reason() }));
+    1
 }
 
 async fn run(args: Args) -> i32 {
@@ -328,7 +389,8 @@ async fn run(args: Args) -> i32 {
         ask: args.ask && args.events,
         cover_out: (!args.cover_out.is_empty()).then(|| PathBuf::from(args.cover_out)),
         limit: args.limit,
-        ffmpeg: "ffmpeg".into(),
+        // The Android app carries no ffmpeg: files stay as the peer has them.
+        ffmpeg: if cfg!(target_os = "android") { String::new() } else { "ffmpeg".into() },
         ytdlp: "yt-dlp".into(),
         parallel: args.parallel.clamp(1, 16),
         state_dir: if args.state_dir.is_empty() { default_state_dir() } else { Some(PathBuf::from(&args.state_dir)) },
