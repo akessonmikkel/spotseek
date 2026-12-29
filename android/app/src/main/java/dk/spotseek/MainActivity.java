@@ -75,8 +75,8 @@ public class MainActivity extends Activity {
     private EditText field(LinearLayout page, String hint, int type) {
         EditText e = new EditText(this);
         e.setHint(hint);
-        e.setInputType(type);
         e.setSingleLine(true);
+        e.setInputType(type);
         page.addView(e);
         return e;
     }
@@ -102,7 +102,7 @@ public class MainActivity extends Activity {
         delete(work);
         List<String> cmd = new ArrayList<>();
         cmd.add(getApplicationInfo().nativeLibraryDir + "/libspotseek.so");
-        String[] args = {"--cli", "--events", "--url", url, "--out", work.getPath(), "--user", u,
+        String[] args = {"--cli", "--events", url, "--out", work.getPath(), "--user", u,
                 "--pass-stdin", "--no-fallback", "--state-dir", new File(getFilesDir(), "state").getPath()};
         for (String a : args) cmd.add(a);
         if (lossless.isChecked()) cmd.add("--lossless");
@@ -154,8 +154,15 @@ public class MainActivity extends Activity {
         } catch (Exception closed) {
             runOnUiThread(() -> note(String.valueOf(closed.getMessage())));
         }
+        int code;
+        try {
+            code = running.waitFor();
+        } catch (InterruptedException e) {
+            code = 1;
+        }
+        String end = code == 0 ? "Færdig." : "Noget gik galt. Se teksten nedenfor.";
         runOnUiThread(() -> {
-            if (engine == running) finished("Færdig.");
+            if (engine == running) finished(end);
         });
     }
 
