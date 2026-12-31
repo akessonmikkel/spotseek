@@ -26,6 +26,8 @@ pub struct Options {
     pub bitrate: u32,
     /// Take AIFF/WAV (then other lossless) before mp3, and keep it lossless.
     pub lossless: bool,
+    /// Subfolders in the output folder: "playlist" (or album), "genre", or "" for none.
+    pub folders: String,
     pub fallback: bool,
     /// The Soulseek account, or None for YouTube Music only.
     pub account: Option<(String, String)>,
@@ -70,6 +72,8 @@ struct Ctx {
     /// Ends the searches and downloads (STOP); conversions still finish.
     stop: CancellationToken,
     work: PathBuf,
+    /// The playlist's own folder, when the files are sorted by playlist.
+    playlist: Option<String>,
     files: AtomicUsize,
     missing: AtomicUsize,
     /// Peers that did not start a download in this run (queued or no answer): tried last.
@@ -301,6 +305,8 @@ async fn run_in(o: Options, emit: Emitter, mut controls: mpsc::UnboundedReceiver
         converts: Semaphore::new((cpus / 2).clamp(2, 6)),
         youtube: Semaphore::new(2.min(o.parallel.max(1))),
         stop: stop.clone(),
+        // A single track has no list to be sorted under.
+        playlist: (o.folders == "playlist" && coll.kind != "track").then(|| convert::safe_name(&coll.name)).filter(|n| !n.is_empty()),
         work: work.clone(),
         files: AtomicUsize::new(0),
         missing: AtomicUsize::new(0),
@@ -928,6 +934,16 @@ async fn finish(ctx: &Arc<Ctx>, i: usize, t: &Track, src: &Path, online_tags: bo
                     eprintln!("metadata for {} - {}: {e}", t.artist, t.title);
                 }
             }
+            let folder = if ctx.o.folders == "genre" {
+                Some(crate::enrich::genre(&dest, &t.artist, &t.title, t.duration).await)
+            } else {
+                ctx.playlist.clone()
+            };
+            // A song that cannot be moved is still downloaded: it stays where it is.
+            let dest = match &folder {
+                Some(name) => convert::move_into(&ctx.o.out_dir.join(name), &dest).unwrap_or(dest),
+                None => dest,
+            };
             ctx.files.fetch_add(1, Ordering::SeqCst);
             ctx.emit.emit(Event { i: Some(i), path: dest.to_string_lossy().into_owned(), bitrate: kbps, ..Event::new("file") });
             End::Done

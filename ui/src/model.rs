@@ -477,6 +477,7 @@ impl State {
             bitrate: self.settings.bitrate.clone(),
             fallback: self.settings.fallback,
             lossless: self.settings.lossless,
+            folders: self.settings.folders.clone(),
             user: match &self.account {
                 Account::App(u, _) => u.clone(),
                 _ => String::new(),

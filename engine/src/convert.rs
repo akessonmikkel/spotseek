@@ -105,6 +105,16 @@ pub fn safe_name(s: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches('.').to_string()
 }
 
+/// Moves a finished file into `dir`, without writing over one that is already there.
+pub fn move_into(dir: &Path, file: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let base = file.file_stem().and_then(|s| s.to_str()).unwrap_or("track");
+    let ext = file.extension().and_then(|s| s.to_str()).unwrap_or("mp3");
+    let dest = unique_dest_ext(dir, base, ext);
+    std::fs::rename(file, &dest)?;
+    Ok(dest)
+}
+
 /// `dir/base.mp3`, or `dir/base (1).mp3`, … when it is taken. Creates an empty file there, so
 /// two conversions at once never pick the same name.
 pub fn unique_dest(dir: &Path, base: &str) -> PathBuf {

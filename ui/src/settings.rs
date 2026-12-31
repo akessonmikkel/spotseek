@@ -13,6 +13,8 @@ pub struct Settings {
     pub fallback: bool,
     /// AIFF and WAV before mp3.
     pub lossless: bool,
+    /// Subfolders: "" (none), "playlist" or "genre".
+    pub folders: String,
     /// The Soulseek user name (the password is in the system's secure store).
     pub user: String,
     /// "auto" (the system language), "en" or "es".
@@ -36,6 +38,7 @@ impl Default for Settings {
             bitrate: "320".into(),
             fallback: true,
             lossless: false,
+            folders: String::new(),
             user: String::new(),
             lang: "auto".into(),
             manual: false,

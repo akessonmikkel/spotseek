@@ -143,9 +143,17 @@ impl Library {
                 }
             }
         }
-        let Ok(rd) = std::fs::read_dir(dir) else { return lib };
-        for e in rd.flatten() {
+        // The folder and its subfolders (by playlist or genre), not the hidden work folder.
+        let mut files = Vec::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
+            if p.is_dir() && !e.file_name().to_string_lossy().starts_with('.') {
+                files.extend(std::fs::read_dir(&p).into_iter().flatten().flatten().map(|f| f.path()));
+            } else {
+                files.push(p);
+            }
+        }
+        for p in files {
             if !p.extension().and_then(|x| x.to_str()).is_some_and(|x| ["mp3", "aif", "aiff", "wav", "flac"].contains(&x.to_lowercase().as_str())) {
                 continue;
             }

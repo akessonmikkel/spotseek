@@ -257,10 +257,26 @@ public class MainActivity extends Activity {
         choice.addView(full, new LinearLayout.LayoutParams(0, -1, 1));
         panel.addView(choice, Looks.wide(looks.dp(6)));
 
+        panel.addView(looks.text("SUBFOLDERS", 10, Looks.MUTED, looks.bold), Looks.wide(looks.dp(16)));
+        LinearLayout sorting = new LinearLayout(this);
+        final String[] values = {"", "playlist", "genre"}, labels = {"NONE", "PLAYLIST", "GENRE"};
+        final String[] folders = {prefs.getString("folders", "")};
+        final TextView[] picks = new TextView[values.length];
+        for (int i = 0; i < values.length; i++) {
+            final int n = i;
+            picks[i] = looks.button(labels[i], false, v -> {
+                folders[0] = values[n];
+                for (int k = 0; k < values.length; k++) chosen(picks[k], k == n);
+            });
+            chosen(picks[i], values[i].equals(folders[0]));
+            sorting.addView(picks[i], new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        panel.addView(sorting, Looks.wide(looks.dp(6)));
+
         panel.addView(looks.button("DONE", true, v -> {
             prefs.edit().putString("user", user.getText().toString().trim())
                     .putString("pass", pass.getText().toString())
-                    .putBoolean("lossless", lossless[0]).apply();
+                    .putBoolean("lossless", lossless[0]).putString("folders", folders[0]).apply();
             home(field == null ? "" : find(field.getText()));
         }), Looks.wide(looks.dp(22)));
 
@@ -362,6 +378,11 @@ public class MainActivity extends Activity {
                 "--pass-stdin", "--no-fallback", "--state-dir", new File(getFilesDir(), "state").getPath()};
         for (String a : args) cmd.add(a);
         if (prefs.getBoolean("lossless", false)) cmd.add("--lossless");
+        String folders = prefs.getString("folders", "");
+        if (!folders.isEmpty()) {
+            cmd.add("--folders");
+            cmd.add(folders);
+        }
         downloadScreen();
         try {
             ProcessBuilder b = new ProcessBuilder(cmd).redirectErrorStream(true);
@@ -524,7 +545,9 @@ public class MainActivity extends Activity {
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
         values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-        values.put("relative_path", "Music/Spotseek");
+        // The engine's subfolder (playlist or genre) is kept.
+        String sub = file.getParentFile().getName();
+        values.put("relative_path", sub.equals("out") ? "Music/Spotseek" : "Music/Spotseek/" + sub);
         try {
             Uri uri = getContentResolver().insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values);
             try (InputStream from = new FileInputStream(file);

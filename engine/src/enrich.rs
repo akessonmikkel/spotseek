@@ -132,6 +132,69 @@ pub async fn enrich(path: &Path, artist: &str, title: &str, secs: u32) -> Result
     tokio::task::spawn_blocking(move || write(&path, &info, cover)).await?
 }
 
+/// The genre written in a FLAC file's comment block.
+fn flac_genre(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 4];
+    f.read_exact(&mut head).ok()?;
+    if &head != b"fLaC" {
+        return None;
+    }
+    loop {
+        f.read_exact(&mut head).ok()?;
+        let len = u32::from_be_bytes([0, head[1], head[2], head[3]]) as usize;
+        if head[0] & 0x7f == 4 {
+            let mut block = vec![0; len];
+            f.read_exact(&mut block).ok()?;
+            return vorbis_genre(&block);
+        }
+        if head[0] & 0x80 != 0 {
+            return None;
+        }
+        f.seek(SeekFrom::Current(len as i64)).ok()?;
+    }
+}
+
+fn vorbis_genre(block: &[u8]) -> Option<String> {
+    let mut at = 0usize;
+    let mut next = |at: &mut usize| {
+        let n = u32::from_le_bytes(block.get(*at..*at + 4)?.try_into().ok()?) as usize;
+        *at += 4;
+        Some(n)
+    };
+    let vendor = next(&mut at)?;
+    at = at.checked_add(vendor)?;
+    for _ in 0..next(&mut at)? {
+        let n = next(&mut at)?;
+        let entry = String::from_utf8_lossy(block.get(at..at.checked_add(n)?)?).into_owned();
+        at += n;
+        if let Some((key, value)) = entry.split_once('=') {
+            if key.eq_ignore_ascii_case("genre") {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// The genre folder of a song: from the file's own tags, else from iTunes or Deezer.
+pub async fn genre(path: &Path, artist: &str, title: &str, secs: u32) -> String {
+    let own = id3::Tag::read_from_path(path)
+        .ok()
+        .and_then(|t| t.genre_parsed().map(|g| g.into_owned()))
+        .or_else(|| flac_genre(path));
+    let found = match own.filter(|g| !g.trim().is_empty()) {
+        Some(g) => Some(g),
+        None => match reqwest::Client::builder().timeout(Duration::from_secs(15)).build() {
+            Ok(http) => lookup(&http, artist, title, secs).await.ok().map(|i| i.genre),
+            Err(_) => None,
+        },
+    };
+    let name = crate::convert::safe_name(found.as_deref().unwrap_or(""));
+    if name.is_empty() { "Unknown genre".into() } else { name }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +213,25 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!((tag.album(), tag.genre(), tag.year()), (Some("Time Machine"), Some("House"), Some(2024)));
         assert_eq!(tag.pictures().count(), 1);
+    }
+
+    #[test]
+    fn genre_from_flac_and_moving_into_its_folder() {
+        let mut block = 0u32.to_le_bytes().to_vec();
+        block.extend(1u32.to_le_bytes());
+        block.extend(12u32.to_le_bytes());
+        block.extend(b"GENRE=Trance");
+        let dir = std::env::temp_dir().join(format!("spotseek-genre-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("A - B.flac");
+        let mut data = b"fLaC".to_vec();
+        data.extend([0x84, 0, 0, block.len() as u8]);
+        data.extend(&block);
+        std::fs::write(&file, data).unwrap();
+        assert_eq!(flac_genre(&file).as_deref(), Some("Trance"));
+        let moved = crate::convert::move_into(&dir.join("Trance"), &file).unwrap();
+        assert_eq!(moved, dir.join("Trance").join("A - B.flac"));
+        assert!(moved.is_file() && !file.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
